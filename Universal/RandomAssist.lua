@@ -18,6 +18,20 @@ local Workspace = game:GetService("Workspace")
 local lp = Players.LocalPlayer
 local cam = Workspace.CurrentCamera
 
+if type(shared.randomassist) == "table" and type(shared.randomassist.Destroy) == "function" then
+    pcall(shared.randomassist.Destroy)
+end
+shared.randomassist = nil
+local generation = (shared.randomassistGeneration or 0) + 1
+shared.randomassistGeneration = generation
+
+local connections = {}
+
+local function track(connection)
+    connections[#connections + 1] = connection
+    return connection
+end
+
 local config = {
     aimbot = false,
     aimmode = "Hold",
@@ -76,6 +90,8 @@ local esp = {
     objects = {},
 }
 
+local esp_controls = {}
+
 local cross = {
     on = true,
     size = 12,
@@ -111,8 +127,14 @@ local aim_target = nil
 local targettime = 0
 local fovradius = 0
 
-local function getcolor(plr)
-    return esp.boxcolor
+local function style(o)
+    o.box.Color = esp.boxcolor
+    o.box.Thickness = esp.thickness
+    o.name.Color = esp.namecolor
+    o.dist.Color = esp.namecolor
+    o.tracer.Color = esp.tracercolor
+    o.tracer.Thickness = esp.thickness
+    o.health.Color = esp.healthcolor
 end
 
 local function hide(o)
@@ -126,11 +148,11 @@ end
 local function remove(plr)
     local o = esp.objects[plr]
     if o then
-        if o.box then o.box:Remove() end
-        if o.name then o.name:Remove() end
-        if o.dist then o.dist:Remove() end
-        if o.tracer then o.tracer:Remove() end
-        if o.health then o.health:Remove() end
+        for _, drawing in pairs(o) do
+            pcall(function()
+                drawing:Remove()
+            end)
+        end
         esp.objects[plr] = nil
     end
 end
@@ -138,9 +160,7 @@ end
 local function add(plr)
     if plr == lp or esp.objects[plr] then return end
 
-    local box = Drawing.new("Quad")
-    box.Thickness = esp.thickness
-    box.Color = esp.boxcolor
+    local box = Drawing.new("Square")
     box.Transparency = 1
     box.Filled = false
     box.Visible = false
@@ -172,7 +192,9 @@ local function add(plr)
     health.Size = 12
     health.Visible = false
 
-    esp.objects[plr] = {box = box, name = name, dist = dist, tracer = tracer, health = health}
+    local o = {box = box, name = name, dist = dist, tracer = tracer, health = health}
+    style(o)
+    esp.objects[plr] = o
 end
 
 local function isenemy(plr)
@@ -195,6 +217,47 @@ local function isenemy(plr)
     return true
 end
 
+local function screenbox(camera, root, head)
+    local top = head.Position.Y + 0.75
+    local bottom = root.Position.Y - 2.4
+    local height = math.max(top - bottom, 1)
+    local halfWidth = height * 0.275
+    local halfHeight = height * 0.5
+    local centerY = (top + bottom) * 0.5
+    local rootX, rootZ = root.Position.X, root.Position.Z
+
+    local _, bodyOnScreen = camera:WorldToViewportPoint(root.Position)
+    if not bodyOnScreen then
+        return nil
+    end
+
+    local minX, minY, maxX, maxY
+    for dx = -1, 1, 2 do
+        for dy = -1, 1, 2 do
+            for dz = -1, 1, 2 do
+                local point = Vector3.new(rootX + halfWidth * dx, centerY + halfHeight * dy, rootZ + halfWidth * dz)
+                local screen, onScreen = camera:WorldToViewportPoint(point)
+                if onScreen then
+                    if minX then
+                        minX = math.min(minX, screen.X)
+                        minY = math.min(minY, screen.Y)
+                        maxX = math.max(maxX, screen.X)
+                        maxY = math.max(maxY, screen.Y)
+                    else
+                        minX, minY, maxX, maxY = screen.X, screen.Y, screen.X, screen.Y
+                    end
+                end
+            end
+        end
+    end
+
+    local viewport = camera.ViewportSize
+    if not minX or maxX < 0 or maxY < 0 or minX > viewport.X or minY > viewport.Y then
+        return nil
+    end
+    return minX, minY, maxX, maxY
+end
+
 local function updateesp(plr, o)
     local char = plr.Character
     if not char then return hide(o) end
@@ -207,33 +270,22 @@ local function updateesp(plr, o)
     local d = (cam.CFrame.Position - head.Position).Magnitude
     if d > esp.maxdist then return hide(o) end
 
-    local cf = hrp.CFrame * CFrame.new(0, -1.5, 0)
-    local size = Vector3.new(4, 6, 0)
-    local tl = cf * CFrame.new(size.X / 2, size.Y / 2, 0)
-    local tr = cf * CFrame.new(-size.X / 2, size.Y / 2, 0)
-    local bl = cf * CFrame.new(size.X / 2, -size.Y / 2, 0)
-    local br = cf * CFrame.new(-size.X / 2, -size.Y / 2, 0)
-    local tag = cf * CFrame.new(0, size.Y / 2, 0)
-    local torso = cf
-    local c = getcolor(plr)
+    style(o)
 
-    local tlp, v1 = cam:WorldToViewportPoint(tl.Position)
-    local trp, v2 = cam:WorldToViewportPoint(tr.Position)
-    local blp, v3 = cam:WorldToViewportPoint(bl.Position)
-    local brp, v4 = cam:WorldToViewportPoint(br.Position)
+    local minX, minY, maxX, maxY = nil, nil, nil, nil
+    if esp.boxes then
+        minX, minY, maxX, maxY = screenbox(cam, hrp, head)
+    end
 
-    if esp.boxes and (v1 or v2 or v3 or v4) then
+    if minX then
         o.box.Visible = true
-        o.box.PointA = Vector2.new(trp.X, trp.Y)
-        o.box.PointB = Vector2.new(tlp.X, tlp.Y)
-        o.box.PointC = Vector2.new(blp.X, blp.Y)
-        o.box.PointD = Vector2.new(brp.X, brp.Y)
-        o.box.Color = c
+        o.box.Position = Vector2.new(minX, minY)
+        o.box.Size = Vector2.new(math.max(maxX - minX, 1), math.max(maxY - minY, 1))
     else
         o.box.Visible = false
     end
 
-    local tp, v5 = cam:WorldToViewportPoint(tag.Position)
+    local tp, v5 = cam:WorldToViewportPoint(head.Position + Vector3.new(0, 1.2, 0))
     if esp.names and v5 then
         o.name.Visible = true
         o.name.Text = plr.Name
@@ -254,17 +306,36 @@ local function updateesp(plr, o)
         o.health.Visible = false
     end
 
-    local top, v6 = cam:WorldToViewportPoint(torso.Position)
+    local feet, v6 = cam:WorldToViewportPoint(hrp.Position - Vector3.new(0, 2.4, 0))
     if esp.tracers and v6 then
         o.tracer.Visible = true
-        o.tracer.From = Vector2.new(top.X, top.Y)
-        o.tracer.To = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y)
+        o.tracer.From = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y)
+        o.tracer.To = Vector2.new(feet.X, feet.Y)
     else
         o.tracer.Visible = false
     end
 end
 
+local function sync_esp()
+    local c = esp_controls
+    if c.toggle then esp.enabled = c.toggle:Get() == true end
+    if c.boxes then esp.boxes = c.boxes:Get() == true end
+    if c.names then esp.names = c.names:Get() == true end
+    if c.health then esp.health = c.health:Get() == true end
+    if c.tracers then esp.tracers = c.tracers:Get() == true end
+    if c.target then esp.targetlogic = c.target:Get() or esp.targetlogic end
+    if c.thickness then
+        local value = c.thickness:Get()
+        if type(value) == "number" then esp.thickness = value end
+    end
+    if c.distance then
+        local value = c.distance:Get()
+        if type(value) == "number" then esp.maxdist = value end
+    end
+end
+
 local function loop()
+    sync_esp()
     if esp.enabled then
         for plr, o in pairs(esp.objects) do
             local ok = pcall(updateesp, plr, o)
@@ -278,15 +349,15 @@ end
 local function playeradded(plr)
     if plr == lp then return end
     add(plr)
-    plr.CharacterAdded:Connect(function() add(plr) end)
-    plr.CharacterRemoving:Connect(function()
+    track(plr.CharacterAdded:Connect(function() add(plr) end))
+    track(plr.CharacterRemoving:Connect(function()
         local o = esp.objects[plr]
         if o then hide(o) end
-    end)
+    end))
 end
 
-Players.PlayerAdded:Connect(playeradded)
-Players.PlayerRemoving:Connect(remove)
+track(Players.PlayerAdded:Connect(playeradded))
+track(Players.PlayerRemoving:Connect(remove))
 for _, p in pairs(Players:GetPlayers()) do playeradded(p) end
 
 local function drawfov()
@@ -507,7 +578,7 @@ end
 local aiming = false
 local toggled = false
 
-UserInputService.InputBegan:Connect(function(input, gp)
+track(UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.UserInputType == Enum.UserInputType.MouseButton2 or input.UserInputType == Enum.UserInputType.Touch then
         if config.aimmode == "Hold" then
@@ -521,16 +592,16 @@ UserInputService.InputBegan:Connect(function(input, gp)
         toggled = not toggled
         aiming = toggled
     end
-end)
+end))
 
-UserInputService.InputEnded:Connect(function(input)
+track(UserInputService.InputEnded:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton2 or input.UserInputType == Enum.UserInputType.Touch then
         if config.aimmode == "Hold" then
             aiming = false
             toggled = false
         end
     end
-end)
+end))
 
 local function stopws()
     if player.ws_conn then
@@ -647,7 +718,7 @@ local function charload(char)
 end
 
 if lp.Character then charload(lp.Character) end
-lp.CharacterAdded:Connect(charload)
+track(lp.CharacterAdded:Connect(charload))
 
 local function startfly()
     local char = lp.Character
@@ -742,8 +813,9 @@ local function startfly()
     end
 end
 
+local spin_conn
 local function spinloop()
-    RunService.RenderStepped:Connect(function(dt)
+    spin_conn = RunService.RenderStepped:Connect(function(dt)
         local char = lp.Character
         if not char then return end
         local hum = char:FindFirstChildOfClass("Humanoid")
@@ -778,7 +850,8 @@ spinloop()
 
 drawfov()
 
-RunService.RenderStepped:Connect(function()
+local main_conn = RunService.RenderStepped:Connect(function()
+    if shared.randomassistGeneration ~= generation then return end
     if config.fov then
         fovcircle.Visible = true
         drawfov()
@@ -814,6 +887,52 @@ RunService.RenderStepped:Connect(function()
         end
     end
 end)
+
+local function destroy()
+    shared.randomassistGeneration = (shared.randomassistGeneration or 0) + 1
+    config.fly = false
+    config.spin = false
+    esp.enabled = false
+    for _, connection in ipairs(connections) do
+        pcall(function()
+            connection:Disconnect()
+        end)
+    end
+    table.clear(connections)
+    if main_conn then
+        main_conn:Disconnect()
+        main_conn = nil
+    end
+    if spin_conn then
+        spin_conn:Disconnect()
+        spin_conn = nil
+    end
+    pcall(stopws)
+    for plr in pairs(esp.objects) do
+        pcall(remove, plr)
+    end
+    local char = lp.Character
+    local part = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso"))
+    local bav = part and part:FindFirstChild("SpinBAV")
+    if bav then
+        bav:Destroy()
+    end
+    fovcircle:Remove()
+    chdot:Remove()
+    for _, line in pairs(chlines) do
+        line:Remove()
+    end
+    for _, line in pairs(choutline) do
+        line:Remove()
+    end
+end
+
+shared.randomassist = {
+    Destroy = destroy,
+    Config = config,
+    Esp = esp,
+    EspControls = esp_controls,
+}
 
 local SOURCE = "https://raw.githubusercontent.com/YellowGregs/Spectrum/refs/heads/main/Spectrum.lua"
 
@@ -964,37 +1083,37 @@ end, "palette")
 
 visual:section("Esp", "eye")
 
-visual:toggle("ESP toggle", false, function(state)
+esp_controls.toggle = visual:toggle("ESP toggle", false, function(state)
     esp.enabled = state
 end, { icon = "eye" })
 
-visual:dropdown("Target Logic", {"TeamBase", "FFA", "Everyone"}, "TeamBase", function(picked)
+esp_controls.target = visual:dropdown("Target Logic", {"TeamBase", "FFA", "Everyone"}, "TeamBase", function(picked)
     esp.targetlogic = picked
 end, false, "shield")
 
-visual:toggle("Esp Box", false, function(state)
+esp_controls.boxes = visual:toggle("Esp Box", false, function(state)
     esp.boxes = state
 end, { icon = "target" })
 
-visual:toggle("Names", true, function(state)
+esp_controls.names = visual:toggle("Names", true, function(state)
     esp.names = state
 end, { icon = "user" })
 
-visual:toggle("Health", true, function(state)
+esp_controls.health = visual:toggle("Health", true, function(state)
     esp.health = state
 end, { icon = "check" })
 
-visual:toggle("Tracers", true, function(state)
+esp_controls.tracers = visual:toggle("Tracers", true, function(state)
     esp.tracers = state
 end, { icon = "crosshair" })
 
 visual:section("Esp Settings", "sliders")
 
-visual:slider("Thickness", 1, 10, 1, function(val)
+esp_controls.thickness = visual:slider("Thickness", 1, 10, 1, function(val)
     esp.thickness = val
 end, 1, "sliders")
 
-visual:slider("Max Distance", 50, 2000, 300, function(val)
+esp_controls.distance = visual:slider("Max Distance", 50, 2000, 300, function(val)
     esp.maxdist = val
 end, 10, "globe")
 
@@ -1111,7 +1230,7 @@ if type(Library.SetAutoSave) == "function" and type(Library.GetAutoSave) == "fun
     settings:toggle("Auto Save Config", true, function(state)
         Library:SetAutoSave(state)
     end, { icon = "save" })
-    
+
     if Library:GetAutoSave() ~= true then
         Library:SetAutoSave(true)
     end
@@ -1174,6 +1293,17 @@ settings:section("Feature List", "list", { open = true })
 local feature_list_toggle = settings:toggle("Show feature list", true, function(state)
     Library:SetFeatureListVisible(state)
 end, { icon = "list", tooltip = "Lists every active control." })
+
+local function show_feature_list()
+    if type(Library.SetFeatureListVisible) == "function" then
+        Library:SetFeatureListVisible(true)
+    end
+    if feature_list_toggle then
+        feature_list_toggle:Set(true)
+    end
+end
+
+show_feature_list()
 
 local feature_list_all
 if type(Library.SetFeatureListAll) == "function" then
@@ -1264,3 +1394,10 @@ watermark_box = settings:textbox("Watermark text", "RandomAssist V1.2", function
 end, "code", { placeholder = "RandomAssist V1.2" })
 
 Library:Notify("RandomAssistV1.2", "Loaded successfully.", 3, "good")
+
+show_feature_list()
+task.delay(0.5, show_feature_list)
+task.delay(2, show_feature_list)
+sync_esp()
+task.delay(0.5, sync_esp)
+task.delay(2, sync_esp)
