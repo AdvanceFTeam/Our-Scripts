@@ -588,10 +588,6 @@ track(UserInputService.InputBegan:Connect(function(input, gp)
             aiming = toggled
         end
     end
-    if input.KeyCode == config.togglekey then
-        toggled = not toggled
-        aiming = toggled
-    end
 end))
 
 track(UserInputService.InputEnded:Connect(function(input)
